@@ -4,6 +4,8 @@
 import datetime
 from functools import wraps
 import json
+import bcrypt
+
 
 # log - decorator function
 
