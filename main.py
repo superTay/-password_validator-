@@ -38,7 +38,9 @@ class UserNotFoundError(Exception):
 class IncorrectPasswordError(Exception):
     """Raised when password check fails."""
     pass
-
+class AccountLockedError(Exception):
+    """Raised when an account is temporarily locked."""
+    pass
 class PasswordValidator:
     """
     A utility class for validating the strength and security of user passwords.
@@ -97,48 +99,18 @@ class User:
     def __str__(self):
         return f"User(username={self.username})"
 
-
 class UserManager:
     """
-    Manages a collection of User objects, including user registration,
-    authentication, and persistence to a JSON file.
-
-    This class handles loading users from a file, saving updates, checking
-    existence of usernames, signing up new users with password validation,
-    and signing in existing users with credential verification.
-
-    Attributes:
-        file_path (str): The path to the JSON file storing user data.
-        users (list[User]): The list of User objects currently managed.
-
-    Methods:
-        load_users() -> list[User]:
-            Loads and returns a list of User objects from the JSON file.
-            Returns an empty list if the file does not exist.
-
-        save_users() -> None:
-            Saves the current list of User objects to the JSON file,
-            serializing them to dictionaries.
-
-        user_exists(username: str) -> bool:
-            Checks if a user with the given username exists in the managed list.
-            Returns True if the username is found, False otherwise.
-
-        sign_up(username: str, password: str) -> None:
-            Registers a new user with the specified username and password.
-            Validates that the username is unique and the password meets security requirements.
-            Raises UserAlreadyExistsError or PasswordWeakError on failure.
-
-        sign_in(username: str, password: str) -> User:
-            Authenticates a user by username and password.
-            Returns the corresponding User object on success.
-            Raises UserNotFoundError or IncorrectPasswordError if authentication fails.
-            
-            """
+    Manages user registration, authentication, and security features like
+    login attempt tracking and account locking.
+    """
     def __init__(self, file_path="users.json"):
         self.file_path = file_path
         self.users = self.load_users()
+        self.login_attempts = {}  # Para contar intentos fallidos por usuario
+        self.locked_users = {}    # Para almacenar usuarios bloqueados y cuándo expira el bloqueo
 
+    # ... (load_users, save_users, user_exists, sign_up no cambian) ...
     def load_users(self):
         try:
             with open(self.file_path, "r") as f:
@@ -151,31 +123,55 @@ class UserManager:
         users_data = [{"username": u.username, "password": u.password} for u in self.users]
         with open(self.file_path, "w") as f:
             json.dump(users_data, f, indent=4)
-
-
-    @log_call
+            
     def user_exists(self, username: str) -> bool:
         return any(u.username == username for u in self.users)
 
-    @log_call
     def sign_up(self, username: str, password: str):
         if self.user_exists(username):
             raise UserAlreadyExistsError(f"The user '{username}' already exists.")
 
-        PasswordValidator.validate(password)  # Validar antes de crear
+        PasswordValidator.validate(password)
 
         new_user = User(username, password)
         self.users.append(new_user)
         self.save_users()
 
+
     @log_call
     def sign_in(self, username: str, password: str):
+        # 1. Comprobar si el usuario está bloqueado
+        if username in self.locked_users:
+            lock_time = self.locked_users[username]
+            if datetime.datetime.now() < lock_time:
+                remaining_time = (lock_time - datetime.datetime.now()).seconds
+                raise AccountLockedError(f"Account for '{username}' is locked. Please try again in {remaining_time} seconds.")
+            else:
+                # Si el tiempo de bloqueo ha pasado, lo desbloqueamos
+                del self.locked_users[username]
+                if username in self.login_attempts:
+                    del self.login_attempts[username]
+
+        # 2. Proceder con el intento de login
         for user in self.users:
             if user.username == username:
                 if user.password == password:
+                    # Si el login es correcto, reseteamos el contador de intentos
+                    if username in self.login_attempts:
+                        del self.login_attempts[username]
                     return user
                 else:
-                    raise IncorrectPasswordError("Incorrect Password.")
+                    # Si la contraseña es incorrecta, incrementamos el contador
+                    self.login_attempts[username] = self.login_attempts.get(username, 0) + 1
+                    attempts = self.login_attempts[username]
+                    
+                    if attempts >= 3:
+                        # Bloqueamos al usuario por 1 minuto
+                        self.locked_users[username] = datetime.datetime.now() + datetime.timedelta(minutes=1)
+                        raise AccountLockedError(f"Account for '{username}' is now locked due to too many failed attempts.")
+                    
+                    raise IncorrectPasswordError(f"Incorrect Password. {3 - attempts} attempts remaining.")
+        
         raise UserNotFoundError("User Not Found.")
 
 # Example of usage
@@ -186,37 +182,48 @@ def main():
     while True:
         choice = input("Enter 1 to Sign Up, 2 to Sign In, 0 to Exit: ")
         if choice == "1":
-         while True:
-            username = input("Username: ")
-            password = input("Password: ")
-            try:
-                user_manager.sign_up(username, password)
-                print("User registered successfully.")
-                break
-            except Exception as e:
-                print(f"Error: {e}")
-                retry = input("Try again? (y/n): ").lower()
-                if retry != 'y':
+            # ... (la parte de Sign Up no cambia) ...
+            while True:
+                username = input("Username: ")
+                password = input("Password: ")
+                try:
+                    user_manager.sign_up(username, password)
+                    print("User registered successfully.")
+                    break
+                except Exception as e:
+                    print(f"Error: {e}")
+                    retry = input("Try again? (y/n): ").lower()
+                    if retry != 'y':
                         break
         elif choice == "2":
-         while True:
-            username = input("Username: ")
-            password = input("Password: ")
-            try:
-                user = user_manager.sign_in(username, password)
-                print(f"Welcome back, {user.username}!")
-                break
-            except Exception as e:
-                print(f"Error: {e}")
-                retry = input("Try again? (y/n): ").lower()
-                if retry != 'y':
-                 break
+            while True:
+                username = input("Username: ")
+                password = input("Password: ")
+                try:
+                    user = user_manager.sign_in(username, password)
+                    print(f"Welcome back, {user.username}!")
+                    break
+                # --- NUEVO BLOQUE ---
+                except AccountLockedError as e:
+                    print(f"Error: {e}")
+                    # Si la cuenta está bloqueada, no tiene sentido volver a intentarlo.
+                    # Rompemos el bucle para volver al menú principal.
+                    break
+                # --- FIN DEL NUEVO BLOQUE ---
+                except Exception as e:
+                    print(f"Error: {e}")
+                    retry = input("Try again? (y/n): ").lower()
+                    if retry != 'y':
+                        break
         elif choice == "0":
             print("Goodbye!")
             break
         else:
             print("Invalid option. Try again.")
 
+
 if __name__ == "__main__":
     main()
+
+
 
