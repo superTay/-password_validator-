@@ -3,9 +3,26 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from auth_system.user_manager import UserManager
 from auth_system.exceptions import AuthError
+from fastapi.middleware.cors import CORSMiddleware
 
 # Inicializa la aplicación FastAPI y tu gestor de usuarios
 app = FastAPI()
+
+# Orígenes permitidos (la dirección de tu frontend React)
+# Vite suele usar el puerto 5173 por defecto
+origins = [
+    "http://localhost:5173",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"], # Permite todos los métodos (GET, POST, etc.)
+    allow_headers=["*"], # Permite todas las cabeceras
+)
+
+
 user_manager = UserManager()
 
 # Define los modelos de datos que la API espera recibir
